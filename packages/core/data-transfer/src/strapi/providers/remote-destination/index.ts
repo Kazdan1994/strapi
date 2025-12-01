@@ -1,29 +1,33 @@
-import { WebSocket } from 'ws';
-import { v4 } from 'uuid';
+import { randomUUID } from 'crypto';
 import { Writable } from 'stream';
+import { WebSocket } from 'ws';
 import { once } from 'lodash/fp';
+import type { Struct, Utils } from '@strapi/types';
 
-import { createDispatcher, trimTrailingSlash } from '../utils';
+import { createDispatcher, connectToWebsocket, trimTrailingSlash } from '../utils';
 
-import type { IDestinationProvider, IMetadata, ProviderType, IAsset } from '../../../../types';
-import type { client, server } from '../../../../types/remote/protocol';
+import type {
+  IDestinationProvider,
+  IMetadata,
+  ProviderType,
+  IAsset,
+  TransferStage,
+  Protocol,
+} from '../../../../types';
+import type { IDiagnosticReporter } from '../../../utils/diagnostic';
+import type { Client, Server, Auth } from '../../../../types/remote/protocol';
 import type { ILocalStrapiDestinationProviderOptions } from '../local-destination';
 import { TRANSFER_PATH } from '../../remote/constants';
 import { ProviderTransferError, ProviderValidationError } from '../../../errors/providers';
 
-interface ITransferTokenAuth {
-  type: 'token';
-  token: string;
-}
-
-type WebsocketParams = ConstructorParameters<typeof WebSocket>;
-type Address = WebsocketParams[0];
-type Options = WebsocketParams[2];
-
 export interface IRemoteStrapiDestinationProviderOptions
   extends Pick<ILocalStrapiDestinationProviderOptions, 'restore' | 'strategy'> {
-  url: URL;
-  auth?: ITransferTokenAuth;
+  url: URL; // the url of the remote Strapi admin
+  auth?: Auth.ITransferTokenAuth;
+  retryMessageOptions?: {
+    retryMessageTimeout: number; // milliseconds to wait for a response from a message
+    retryMessageMaxRetries: number; // max number of retries for a message before aborting transfer
+  };
 }
 
 const jsonLength = (obj: object) => Buffer.byteLength(JSON.stringify(obj));
@@ -41,11 +45,26 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
 
   transferID: string | null;
 
+  stats!: { [TStage in Exclude<TransferStage, 'schemas'>]: { count: number } };
+
+  #diagnostics?: IDiagnosticReporter;
+
   constructor(options: IRemoteStrapiDestinationProviderOptions) {
     this.options = options;
     this.ws = null;
     this.dispatcher = null;
     this.transferID = null;
+
+    this.resetStats();
+  }
+
+  private resetStats() {
+    this.stats = {
+      assets: { count: 0 },
+      entities: { count: 0 },
+      links: { count: 0 },
+      configuration: { count: 0 },
+    };
   }
 
   async initTransfer(): Promise<string> {
@@ -56,18 +75,21 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
       params: { options: { strategy, restore }, transfer: 'push' },
     });
 
-    const res = (await query) as server.Payload<server.InitMessage>;
+    const res = (await query) as Server.Payload<Server.InitMessage>;
     if (!res?.transferID) {
       throw new ProviderTransferError('Init failed, invalid response from the server');
     }
+
+    this.resetStats();
+
     return res.transferID;
   }
 
-  #startStepOnce(stage: client.TransferPushStep) {
+  #startStepOnce(stage: Client.TransferPushStep) {
     return once(() => this.#startStep(stage));
   }
 
-  async #startStep<T extends client.TransferPushStep>(step: T) {
+  async #startStep<T extends Client.TransferPushStep>(step: T) {
     try {
       await this.dispatcher?.dispatchTransferStep({ action: 'start', step });
     } catch (e) {
@@ -82,33 +104,48 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
       return new ProviderTransferError('Unexpected error');
     }
 
+    this.stats[step] = { count: 0 };
+
     return null;
   }
 
-  async #endStep<T extends client.TransferPushStep>(step: T) {
+  async #endStep<T extends Client.TransferPushStep>(step: T) {
     try {
-      await this.dispatcher?.dispatchTransferStep({ action: 'end', step });
+      const res = await this.dispatcher?.dispatchTransferStep<{
+        ok: boolean;
+        stats: Protocol.Client.Stats;
+      }>({
+        action: 'end',
+        step,
+      });
+
+      return { stats: res?.stats ?? null, error: null };
     } catch (e) {
       if (e instanceof Error) {
-        return e;
+        return { stats: null, error: e };
       }
 
       if (typeof e === 'string') {
-        return new ProviderTransferError(e);
+        return { stats: null, error: new ProviderTransferError(e) };
       }
 
-      return new ProviderTransferError('Unexpected error');
+      return { stats: null, error: new ProviderTransferError('Unexpected error') };
     }
-
-    return null;
   }
 
-  async #streamStep<T extends client.TransferPushStep>(
+  async #streamStep<T extends Client.TransferPushStep>(
     step: T,
-    data: client.GetTransferPushStreamData<T>
+    message: Client.GetTransferPushStreamData<T>
   ) {
     try {
-      await this.dispatcher?.dispatchTransferStep({ action: 'stream', step, data });
+      if (step === 'assets') {
+        const assetMessage = message as Protocol.Client.TransferAssetFlow[];
+        this.stats[step].count += assetMessage.filter((data) => data.action === 'start').length;
+      } else {
+        this.stats[step].count += message.length;
+      }
+
+      await this.dispatcher?.dispatchTransferStep({ action: 'stream', step, data: message });
     } catch (e) {
       if (e instanceof Error) {
         return e;
@@ -124,13 +161,13 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
     return null;
   }
 
-  #writeStream(step: Exclude<client.TransferPushStep, 'assets'>): Writable {
+  #writeStream(step: Exclude<Client.TransferPushStep, 'assets'>): Writable {
     type Step = typeof step;
 
     const batchSize = 1024 * 1024; // 1MB;
     const startTransferOnce = this.#startStepOnce(step);
 
-    let batch = [] as client.GetTransferPushStreamData<Step>;
+    let batch = [] as Client.GetTransferPushStreamData<Step>;
 
     const batchLength = () => jsonLength(batch);
 
@@ -147,9 +184,19 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
             return callback(streamError);
           }
         }
-        const e = await this.#endStep(step);
+        const { error, stats } = await this.#endStep(step);
 
-        callback(e);
+        const { count } = this.stats[step];
+
+        if (stats && (stats.started !== count || stats.finished !== count)) {
+          callback(
+            new Error(
+              `Data missing: sent ${this.stats[step].count} ${step}, recieved ${stats.started} and saved ${stats.finished} ${step}`
+            )
+          );
+        }
+
+        callback(error);
       },
 
       write: async (chunk, _encoding, callback) => {
@@ -175,26 +222,19 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
     });
   }
 
-  async #connectToWebsocket(address: Address, options?: Options): Promise<WebSocket> {
-    return new Promise((resolve, reject) => {
-      const server = new WebSocket(address, options);
-      server.once('open', () => {
-        resolve(server);
-      });
-
-      server.once('error', (err) => {
-        reject(
-          new ProviderTransferError(err.message, {
-            details: {
-              error: err.message,
-            },
-          })
-        );
-      });
+  #reportInfo(message: string) {
+    this.#diagnostics?.report({
+      details: {
+        createdAt: new Date(),
+        message,
+        origin: 'remote-destination-provider',
+      },
+      kind: 'info',
     });
   }
 
-  async bootstrap(): Promise<void> {
+  async bootstrap(diagnostics?: IDiagnosticReporter): Promise<void> {
+    this.#diagnostics = diagnostics;
     const { url, auth } = this.options;
     const validProtocols = ['https:', 'http:'];
 
@@ -214,15 +254,16 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
       url.pathname
     )}${TRANSFER_PATH}/push`;
 
+    this.#reportInfo('establishing websocket connection');
     // No auth defined, trying public access for transfer
     if (!auth) {
-      ws = await this.#connectToWebsocket(wsUrl);
+      ws = await connectToWebsocket(wsUrl, undefined, this.#diagnostics);
     }
 
     // Common token auth, this should be the main auth method
     else if (auth.type === 'token') {
       const headers = { Authorization: `Bearer ${auth.token}` };
-      ws = await this.#connectToWebsocket(wsUrl, { headers });
+      ws = await connectToWebsocket(wsUrl, { headers }, this.#diagnostics);
     }
 
     // Invalid auth method provided
@@ -235,10 +276,20 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
       });
     }
 
-    this.ws = ws;
-    this.dispatcher = createDispatcher(this.ws);
+    this.#reportInfo('established websocket connection');
 
+    this.ws = ws;
+    const { retryMessageOptions } = this.options;
+
+    this.#reportInfo('creating dispatcher');
+    this.dispatcher = createDispatcher(this.ws, retryMessageOptions, (message: string) =>
+      this.#reportInfo(message)
+    );
+    this.#reportInfo('created dispatcher');
+
+    this.#reportInfo('initialize transfer');
     this.transferID = await this.initTransfer();
+    this.#reportInfo(`initialized transfer ${this.transferID}`);
 
     this.dispatcher.setTransferProperties({ id: this.transferID, kind: 'push' });
 
@@ -280,12 +331,12 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
     await this.dispatcher?.dispatchTransferAction('rollback');
   }
 
-  getSchemas(): Promise<Strapi.Schemas | null> {
+  getSchemas() {
     if (!this.dispatcher) {
       return Promise.resolve(null);
     }
 
-    return this.dispatcher.dispatchTransferAction<Strapi.Schemas>('getSchemas');
+    return this.dispatcher.dispatchTransferAction<Utils.String.Dict<Struct.Schema>>('getSchemas');
   }
 
   createEntitiesWriteStream(): Writable {
@@ -301,7 +352,7 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
   }
 
   createAssetsWriteStream(): Writable | Promise<Writable> {
-    let batch: client.TransferAssetFlow[] = [];
+    let batch: Client.TransferAssetFlow[] = [];
     let hasStarted = false;
 
     const batchSize = 1024 * 1024; // 1MB;
@@ -319,7 +370,7 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
       return streamError;
     };
 
-    const safePush = async (chunk: client.TransferAssetFlow) => {
+    const safePush = async (chunk: Client.TransferAssetFlow) => {
       batch.push(chunk);
 
       if (batchLength() >= batchSize) {
@@ -338,9 +389,7 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
         }
 
         if (hasStarted) {
-          await this.#streamStep('assets', null);
-
-          const endStepError = await this.#endStep('assets');
+          const { error: endStepError } = await this.#endStep('assets');
 
           if (endStepError) {
             return callback(endStepError);
@@ -352,21 +401,20 @@ class RemoteStrapiDestinationProvider implements IDestinationProvider {
 
       async write(asset: IAsset, _encoding, callback) {
         const startError = await startAssetsTransferOnce();
-
         if (startError) {
           return callback(startError);
         }
 
         hasStarted = true;
 
-        const assetID = v4();
-        const { filename, filepath, stats, stream } = asset;
+        const assetID = randomUUID();
+        const { filename, filepath, stats, stream, metadata } = asset;
 
         try {
           await safePush({
             action: 'start',
             assetID,
-            data: { filename, filepath, stats },
+            data: { filename, filepath, stats, metadata },
           });
 
           for await (const chunk of stream) {

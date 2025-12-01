@@ -1,5 +1,1 @@
-#!/usr/bin/env sh
-. "$(dirname -- "$0")/_/husky.sh"
-
-yarn lint-staged
-yarn nx affected:lint --uncommitted --nx-ignore-cycles
+npx --no-install lint-staged

@@ -1,6 +1,6 @@
 {
   "name": "@strapi/logger",
-  "version": "4.9.0",
+  "version": "5.31.0",
   "description": "Strapi's logger",
   "homepage": "https://strapi.io",
   "bugs": {
@@ -24,27 +24,31 @@
     }
   ],
   "main": "./dist/index.js",
+  "module": "./dist/index.mjs",
+  "source": "./src/index.ts",
   "types": "./dist/index.d.ts",
   "files": [
-    "./dist"
+    "dist/"
   ],
   "scripts": {
-    "build": "tsc",
-    "build:ts": "tsc",
-    "watch": "tsc -w --preserveWatchOutput",
-    "clean": "rimraf ./dist",
-    "prepublishOnly": "yarn clean && yarn build",
-    "lint": "eslint ."
+    "build": "run -T npm-run-all clean --parallel build:code build:types",
+    "build:code": "run -T  rollup -c",
+    "build:types": "run -T tsc -p tsconfig.build.json --emitDeclarationOnly",
+    "clean": "run -T rimraf ./dist",
+    "lint": "run -T eslint .",
+    "test:ts": "run -T tsc --noEmit",
+    "watch": "run -T rollup -c -w"
   },
   "dependencies": {
     "lodash": "4.17.21",
-    "winston": "3.3.3"
+    "winston": "3.10.0"
   },
   "devDependencies": {
-    "rimraf": "3.0.2"
+    "eslint-config-custom": "5.31.0",
+    "tsconfig": "5.31.0"
   },
   "engines": {
-    "node": ">=14.19.1 <=18.x.x",
+    "node": ">=20.0.0 <=24.x.x",
     "npm": ">=6.0.0"
   }
 }

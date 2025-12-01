@@ -1,11 +1,16 @@
 {
   "name": "@strapi/typescript-utils",
-  "version": "4.9.0",
+  "version": "5.31.0",
   "description": "Typescript support for Strapi",
   "keywords": [
     "strapi",
     "generators"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git://github.com/strapi/strapi.git",
+    "directory": "packages/utils/typescript"
+  },
   "license": "SEE LICENSE IN LICENSE",
   "author": {
     "name": "Strapi Solutions SAS",
@@ -20,24 +25,28 @@
     }
   ],
   "main": "./lib/index.js",
+  "types": "index.d.ts",
   "directories": {
     "lib": "./lib"
   },
   "scripts": {
-    "lint": "eslint .",
-    "test": "jest",
-    "test:watch": "jest --watch"
+    "lint": "run -T eslint .",
+    "test": "run -T jest",
+    "test:watch": "run -T jest --watch"
   },
   "dependencies": {
     "chalk": "4.1.2",
-    "cli-table3": "0.6.2",
-    "fs-extra": "10.0.1",
+    "cli-table3": "0.6.5",
+    "fs-extra": "11.2.0",
     "lodash": "4.17.21",
-    "prettier": "2.8.4",
-    "typescript": "4.6.2"
+    "prettier": "3.3.3",
+    "typescript": "5.4.4"
+  },
+  "devDependencies": {
+    "@types/fs-extra": "11.0.4"
   },
   "engines": {
-    "node": ">=14.19.1 <=18.x.x",
+    "node": ">=20.0.0 <=24.x.x",
     "npm": ">=6.0.0"
   }
 }

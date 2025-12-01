@@ -1,4 +1,2 @@
-node_modules/
-.eslintrc.js
-build/
-admin/src/plugins.js
+dist
+rollup.config.mjs
