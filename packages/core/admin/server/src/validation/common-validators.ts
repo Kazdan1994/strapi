@@ -1,0 +1,229 @@
+import { yup } from '@strapi/utils';
+import _, { isEmpty, has } from 'lodash';
+
+import { getService } from '../utils';
+import actionDomain, { type Action } from '../domain/action';
+import { checkFieldsAreCorrectlyNested, checkFieldsDontHaveDuplicates } from './common-functions';
+import actions from '../domain/action/index';
+
+const { actionFields } = actions;
+
+const getActionFromProvider = (actionId: string) => {
+  return getService('permission').actionProvider.get(actionId);
+};
+
+export const email = yup.string().email().lowercase();
+
+export const firstname = yup.string().trim().min(1);
+
+export const lastname = yup.string();
+
+export const username = yup.string().min(1);
+
+export const password = yup
+  .string()
+  .min(8)
+  // eslint-disable-next-line no-template-curly-in-string -- Yup interpolation placeholder
+  .test('required-byte-size', '${path} must be less than 73 bytes', function checkByteSize(value) {
+    if (!value) return true;
+
+    const byteSize = new TextEncoder().encode(value).length;
+    return byteSize <= 72;
+  })
+  // eslint-disable-next-line no-template-curly-in-string -- Yup interpolation placeholder
+  .matches(/[a-z]/, '${path} must contain at least one lowercase character')
+  // eslint-disable-next-line no-template-curly-in-string -- Yup interpolation placeholder
+  .matches(/[A-Z]/, '${path} must contain at least one uppercase character')
+  // eslint-disable-next-line no-template-curly-in-string -- Yup interpolation placeholder
+  .matches(/\d/, '${path} must contain at least one number');
+
+export const roles = yup.array(yup.strapiID()).min(1);
+
+export const arrayOfConditionNames = yup
+  .array()
+  .of(yup.string())
+  .test('is-an-array-of-conditions', 'is not a plugin name', function checkConditionNames(value) {
+    const ids = strapi.service('admin::permission').conditionProvider.keys();
+    return _.isUndefined(value) || _.difference(value, ids).length === 0
+      ? true
+      : this.createError({ path: this.path, message: `contains conditions that don't exist` });
+  });
+
+export const permissionsAreEquals = (a: any, b: any) =>
+  a.action === b.action && (a.subject === b.subject || (_.isNil(a.subject) && _.isNil(b.subject)));
+
+const checkNoDuplicatedPermissions = (permissions: unknown) =>
+  !Array.isArray(permissions) ||
+  permissions.every((permA, i) =>
+    permissions.slice(i + 1).every((permB) => !permissionsAreEquals(permA, permB))
+  );
+
+const checkNilFields = (action: Action) =>
+  function checkNilActionFields(fields: typeof actionFields) {
+    // If the parent has no action field, then we ignore this test
+    if (action == null) {
+      return true;
+    }
+
+    return actionDomain.appliesToProperty('fields', action) || fields == null;
+  };
+
+const fieldsPropertyValidation = (action: Action) =>
+  yup
+    .array()
+    .of(yup.string())
+    .nullable()
+    .test(
+      'field-nested',
+      'Fields format are incorrect (bad nesting).',
+      checkFieldsAreCorrectlyNested
+    )
+    .test(
+      'field-nested',
+      'Fields format are incorrect (duplicates).',
+      checkFieldsDontHaveDuplicates
+    )
+    .test(
+      'fields-restriction',
+      // eslint-disable-next-line no-template-curly-in-string -- Yup interpolation placeholder
+      'The permission at ${path} must have fields set to null or undefined',
+      // @ts-expect-error yup types
+      checkNilFields(action)
+    );
+
+export const permission = yup
+  .object()
+  .shape({
+    action: yup
+      .string()
+      .required()
+      .test(
+        'action-validity',
+        'action is not an existing permission action',
+        function checkActionValidity(actionId) {
+          // If the action field is Nil, ignore the test and let the required check handle the error
+          if (actionId == null) {
+            return true;
+          }
+
+          const action = getActionFromProvider(actionId);
+
+          return action !== undefined && action !== null;
+        }
+      ),
+    actionParameters: yup.object().nullable(),
+    subject: yup
+      .string()
+      .nullable()
+      .test(
+        'subject-validity',
+        'Invalid subject submitted',
+        function checkSubjectValidity(subject) {
+          // @ts-expect-error yup types
+          const action = getActionFromProvider(this.options.parent.action);
+
+          if (!action) {
+            return true;
+          }
+
+          if (action.subjects == null) {
+            return subject == null;
+          }
+
+          if (Array.isArray(action.subjects) && subject != null) {
+            return action.subjects.includes(subject);
+          }
+
+          return false;
+        }
+      ),
+    properties: yup
+      .object()
+      .test(
+        'properties-structure',
+        // eslint-disable-next-line no-template-curly-in-string -- Yup interpolation placeholder
+        'Invalid property set at ${path}',
+        function checkPropertiesStructure(properties) {
+          // @ts-expect-error yup types
+          const action = getActionFromProvider(this.options.parent.action) as any;
+          const hasNoProperties = isEmpty(properties) || properties == null;
+
+          if (!has(action, 'options.applyToProperties')) {
+            return hasNoProperties;
+          }
+
+          if (hasNoProperties) {
+            return true;
+          }
+
+          const { applyToProperties } = action.options;
+
+          if (!Array.isArray(applyToProperties)) {
+            return false;
+          }
+
+          return Object.keys(properties).every((property) => applyToProperties.includes(property));
+        }
+      )
+      .test(
+        'fields-property',
+        // eslint-disable-next-line no-template-curly-in-string -- Yup interpolation placeholder
+        'Invalid fields property at ${path}',
+        async function checkFieldsProperty(properties = {}) {
+          // @ts-expect-error yup types
+          const action = getActionFromProvider(this.options.parent.action) as any;
+
+          if (!action || !properties) {
+            return true;
+          }
+
+          if (!actionDomain.appliesToProperty('fields', action)) {
+            return true;
+          }
+
+          try {
+            await fieldsPropertyValidation(action).validate(properties.fields, {
+              strict: true,
+              abortEarly: false,
+            });
+            return true;
+          } catch (e: any) {
+            // Propagate fieldsPropertyValidation error with updated path
+            throw this.createError({
+              message: e.message,
+              path: `${this.path}.fields`,
+            });
+          }
+        }
+      ),
+    conditions: yup.array().of(yup.string()),
+  })
+  .noUnknown();
+
+export const updatePermissions = yup
+  .object()
+  .shape({
+    permissions: yup
+      .array()
+      .required()
+      .of(permission)
+      .test(
+        'duplicated-permissions',
+        'Some permissions are duplicated (same action and subject)',
+        checkNoDuplicatedPermissions
+      ),
+  })
+  .required()
+  .noUnknown();
+
+export default {
+  email,
+  firstname,
+  lastname,
+  username,
+  password,
+  roles,
+  arrayOfConditionNames,
+  permission,
+  updatePermissions,
+};

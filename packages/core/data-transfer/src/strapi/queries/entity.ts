@@ -1,43 +1,46 @@
-import type { ContentTypeSchema } from '@strapi/strapi';
+import { assign, omit } from 'lodash';
 
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore
-import * as componentsService from '@strapi/strapi/lib/services/entity-service/components';
-import { assign, isArray, isEmpty, isObject, map, omit, size } from 'lodash/fp';
+import type { Core, UID, Data, Struct } from '@strapi/types';
+import * as componentsService from '../../utils/components';
 
-const sanitizeComponentLikeAttributes = <T extends object>(model: ContentTypeSchema, data: T) => {
+const sanitizeComponentLikeAttributes = <T extends Struct.Schema>(
+  model: T,
+  data: Data.Entity<T['uid']>
+) => {
   const { attributes } = model;
 
   const componentLikeAttributesKey = Object.entries(attributes)
-    .filter(([, attribute]) => ['component', 'dynamiczone'].includes(attribute.type))
+    .filter(([, attribute]) => attribute.type === 'component' || attribute.type === 'dynamiczone')
     .map(([key]) => key);
 
-  return omit(componentLikeAttributesKey, data);
+  return omit(data, componentLikeAttributesKey);
 };
 
-const omitInvalidCreationAttributes = omit(['id']);
+const omitInvalidCreationAttributes = <T extends object>(data: T) => omit(data, ['id']);
 
-const createEntityQuery = (strapi: Strapi.Strapi) => {
+const createEntityQuery = (strapi: Core.Strapi): any => {
   const components = {
-    async assignToEntity<T extends object>(uid: string, data: T) {
+    async assignToEntity(uid: UID.Schema, data: any) {
       const model = strapi.getModel(uid);
 
       const entityComponents = await componentsService.createComponents(uid, data);
       const dataWithoutComponents = sanitizeComponentLikeAttributes(model, data);
 
-      return assign(entityComponents, dataWithoutComponents);
+      return assign({}, entityComponents, dataWithoutComponents);
     },
 
     async get<T extends object>(uid: string, entity: T) {
-      return componentsService.getComponents(uid, entity);
+      return componentsService.getComponents(uid as UID.Schema, entity as any);
     },
 
     delete<T extends object>(uid: string, componentsToDelete: T) {
-      return componentsService.deleteComponents(uid, componentsToDelete, { loadComponents: false });
+      return componentsService.deleteComponents(uid as UID.Schema, componentsToDelete as any, {
+        loadComponents: false,
+      });
     },
   };
 
-  const query = (uid: string) => {
+  const query = (uid: UID.Schema) => {
     const create = async <T extends { data: U }, U extends object>(params: T) => {
       const dataWithComponents = await components.assignToEntity(uid, params.data);
       const sanitizedData = omitInvalidCreationAttributes(dataWithComponents);
@@ -49,9 +52,9 @@ const createEntityQuery = (strapi: Strapi.Strapi) => {
       return (
         Promise.resolve(params.data)
           // Create components for each entity
-          .then(map((data) => components.assignToEntity(uid, data)))
+          .then((entities) => entities.map((data) => components.assignToEntity(uid, data)))
           // Remove unwanted attributes
-          .then(map(omitInvalidCreationAttributes))
+          .then((entities) => entities.map((data) => omitInvalidCreationAttributes(data)))
           // Execute a strapi db createMany query with all the entities + their created components
           .then((data) => strapi.db.query(uid).createMany({ ...params, data }))
       );
@@ -75,7 +78,7 @@ const createEntityQuery = (strapi: Strapi.Strapi) => {
     };
 
     const getDeepPopulateComponentLikeQuery = (
-      contentType: ContentTypeSchema,
+      contentType: Struct.Schema,
       params = { select: '*' }
     ) => {
       const { attributes } = contentType;
@@ -89,11 +92,11 @@ const createEntityQuery = (strapi: Strapi.Strapi) => {
           const component = strapi.getModel(attribute.component);
           const subPopulate = getDeepPopulateComponentLikeQuery(component, params);
 
-          if ((isArray(subPopulate) || isObject(subPopulate)) && size(subPopulate) > 0) {
+          if (Object.keys(subPopulate).length > 0) {
             populate[key] = { ...params, populate: subPopulate };
           }
 
-          if (isArray(subPopulate) && isEmpty(subPopulate)) {
+          if (Array.isArray(subPopulate) && subPopulate.length === 0) {
             populate[key] = { ...params };
           }
         }
@@ -107,16 +110,16 @@ const createEntityQuery = (strapi: Strapi.Strapi) => {
             const component = strapi.getModel(componentUID);
             const subPopulate = getDeepPopulateComponentLikeQuery(component, params);
 
-            if ((isArray(subPopulate) || isObject(subPopulate)) && size(subPopulate) > 0) {
+            if (Object.keys(subPopulate).length > 0) {
               on[componentUID] = { ...params, populate: subPopulate };
             }
 
-            if (isArray(subPopulate) && isEmpty(subPopulate)) {
+            if (Array.isArray(subPopulate) && subPopulate.length === 0) {
               on[componentUID] = { ...params };
             }
           }
 
-          populate[key] = size(on) > 0 ? { on } : true;
+          populate[key] = Object.keys(on).length > 0 ? { on } : true;
         }
       }
 

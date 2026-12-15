@@ -10,13 +10,11 @@ Icon
 .Trashes
 ._*
 
-
 ############################
 # Linux
 ############################
 
 *~
-
 
 ############################
 # Windows
@@ -30,7 +28,6 @@ $RECYCLE.BIN/
 *.msi
 *.msm
 *.msp
-
 
 ############################
 # Packages
@@ -50,6 +47,9 @@ $RECYCLE.BIN/
 *.class
 *.dll
 *.exe
+# Deliberate e2e fixture for the upload MIME-denylist test — not a build artifact.
+!tests/e2e/data/uploads/blocked-file.exe
+!tests-next/ui/fixtures/uploads/*.exe
 *.o
 *.seed
 *.so
@@ -59,7 +59,6 @@ $RECYCLE.BIN/
 *.swm
 *.out
 *.pid
-
 
 ############################
 # Logs and databases
@@ -71,7 +70,6 @@ $RECYCLE.BIN/
 !.github/workflows/db/**/*.sql
 *.sqlite
 
-
 ############################
 # Misc.
 ############################
@@ -80,7 +78,6 @@ $RECYCLE.BIN/
 .idea
 nbproject
 .eslintcache
-
 
 ############################
 # Node.js
@@ -99,22 +96,18 @@ package-lock.json
 !docs/package-lock.json
 *.heapsnapshot
 
+############################
+# Local environment
+############################
+# Ignore real env files anywhere; tracked templates use other names (e.g. `.env.example`).
+**/.env
 
 ############################
 # Tests
 ############################
 
-testApp
+test-apps
 coverage
-cypress/screenshots
-cypress/videos
-
-
-############################
-# Documentation
-############################
-
-dist
 
 ############################
 # Builds
@@ -122,6 +115,10 @@ dist
 
 packages/generators/app/files/public/
 schema.graphql
+dist
+.nx
+.tsbuildinfo
+.eslintcache
 
 ############################
 # Example app
@@ -135,13 +132,13 @@ schema.graphql
 ############################
 
 .vscode/
-!.vscode/settings.json
 front-workspace.code-workspace
 .yarnrc
 
 ############################
-# Yarn
+# Package managers
 ############################
+
 .pnp.*
 .yarn/*
 !.yarn/patches
@@ -149,3 +146,43 @@ front-workspace.code-workspace
 !.yarn/releases
 !.yarn/sdks
 !.yarn/versions
+yarn-error.log
+pnpm-debug.log
+npm-debug.log
+
+############################
+# Playwright
+############################
+playwright-report
+tests/e2e/playwright-storage-state*.json
+test-results
+
+############################
+# AI tools
+############################
+.brain
+.brain.*
+
+# Claude
+CLAUDE.local.md
+.claude/
+
+# Cursor
+.cursor/
+!.cursor/worktrees.json
+
+# Codex
+.agents/
+
+# omp
+.omp/
+
+############################
+# Strapi
+############################
+examples/**/types/generated
+.nx/cache
+.nx/workspace-data
+
+# Ignore yarn.lock inside templates
+templates/yarn.lock
